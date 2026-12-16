@@ -11,11 +11,7 @@
 
 // ── Zones d'étude ──────────────────────────
 export const ZONES = {
-  ferlo_nord:        { label:"Ferlo Nord",        centre:[15.25,-14.5],  zoom:8 },
-  ferlo_sud:         { label:"Ferlo Sud",          centre:[14.0, -13.5],  zoom:8 },
-  sine_saloum:       { label:"Sine-Saloum",        centre:[14.0, -15.5],  zoom:8 },
-  bassin_arachidier: { label:"Bassin Arachidier",  centre:[14.5, -15.0],  zoom:8 },
-  senegal_nord:      { label:"Sénégal Nord",       centre:[15.75,-14.75], zoom:7 },
+  lac_de_guiers: { label: "Région du lac de Guiers", centre: [16.15, -15.90], zoom: 9 },
 }
 
 // ── Types adaptés aux mares sahéliennes ────

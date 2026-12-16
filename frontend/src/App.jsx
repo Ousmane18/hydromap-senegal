@@ -9,7 +9,7 @@ import { useDetection } from "./hooks/useDetection"
 
 export default function App() {
   const [page,   setPage]   = useState("carte")
-  const [zone,   setZone]   = useState("ferlo_nord")
+  const [zone, setZone] = useState("lac_de_guiers")
   const [config, setConfig] = useState(CONFIG_DEFAUT)
 
   const { resultats, loading, erreur, msg, detecter, reset } = useDetection()

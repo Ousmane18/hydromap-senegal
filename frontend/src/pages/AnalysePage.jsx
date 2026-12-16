@@ -82,6 +82,15 @@ export default function AnalysePage({ resultats }) {
           </div>
         </div>
 
+        {/* ── Bandeau : la méthode demandée a basculé sur un repli ── */}
+        {String(methode).includes("fallback") && (
+          <div className="p-3 bg-orange-50 border border-orange-300 rounded-xl text-xs text-orange-800 leading-relaxed">
+            <strong>Repli automatique :</strong> la méthode demandée n'a pas pu s'entraîner
+            (trop peu de pixels eau/non-eau). Les résultats et métriques ci-dessous sont ceux de
+            l'<strong>AWEI</strong>, et non du Random Forest. Ne les attribuez pas au RF.
+          </div>
+        )}
+
         {/* ── Métriques validation ── */}
         <div>
           <p className="text-[10px] text-gray-400 uppercase tracking-wide font-semibold mb-2">
@@ -109,6 +118,25 @@ export default function AnalysePage({ resultats }) {
             <Card label="Rappel"           value={fmtPct(m?.rappel)} color="text-orange-500" sub="Eau bien détectée" />
           </div>
         </div>
+
+        {/* ── Test difficile : non-eau à moins de ~300 m de l'eau ── */}
+        {m?.difficile && (
+          <div>
+            <p className="text-[10px] text-gray-400 uppercase tracking-wide font-semibold mb-1">
+              Test difficile — non-eau proche de l'eau (≤ ~300 m)
+            </p>
+            <p className="text-[11px] text-gray-500 mb-2">
+              Berges et sols humides : ce test révèle les faux positifs ({m.difficile.n_validation} pixels).
+              Faux positifs : {m.difficile.matrice.fp} · Eau manquée : {m.difficile.matrice.fn}.
+            </p>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <Card label="Overall Accuracy" value={fmtPct(m.difficile.oa)}        color="text-emerald-600" />
+              <Card label="Kappa"            value={m.difficile.kappa}              color="text-blue-600" />
+              <Card label="Précision (eau)"  value={fmtPct(m.difficile.precision)} color="text-purple-600" sub="Faux positifs ↓" />
+              <Card label="Rappel"           value={fmtPct(m.difficile.rappel)}    color="text-orange-500" />
+            </div>
+          </div>
+        )}
 
         {/* ── Statistiques superficie ── */}
         <div>
