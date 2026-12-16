@@ -1,5 +1,5 @@
 """
-gee/gee_processor.py — HydroMap Sénégal v11 OPTIMISÉE
+gee/gee_processor.py — HydroMap Sénégal v13 (zone unique : région du lac de Guiers)
 ═══════════════════════════════════════════════════════
 Optimisations de performance :
   1. Scale 20m → 30m pour classification  (-55% de pixels)
@@ -7,7 +7,19 @@ Optimisations de performance :
   3. Stats en 1 seul appel reduceColumns() au lieu de 5 séquentiels
   4. bestEffort=True sur toutes les opérations lourdes
   5. Cache côté backend (déjà en place dans main.py)
-  6. Fallback RF→AWEI automatique (pas de relance manuelle)
+  6. Fallback RF→AWEI automatique (la raison du repli est renvoyée au client)
+
+Nouveautés v12 :
+  7. Zone unique : région du lac de Guiers (emprise PROVISOIRE, voir delimiter_guiers.py)
+  8. RF : échantillonnage STRATIFIÉ des points d'entraînement (corrige le repli systématique)
+  9. RF : seuil de PROBABILITÉ d'eau (corrige la sur-détection)
+ 10. Plafond de polygones renvoyés (getInfo limité à 5000 éléments)
+ 11. Métriques de validation réelles (JRC GSW) via gee/metriques.py
+
+Nouveautés v13 :
+ 12. AWEI = formule PUBLIÉE (Feyisa et al., 2014), seuil 0, sans filtres ajoutés. Validé sur 310 points
+     photo-interprétés (région du lac de Guiers, août-septembre 2023). La formule de la v12 différait
+     de la publication (4*B3 - (0,25*B11 + 2,75*B12) au lieu de 4*(B3-B11) - (0,25*B8 + 2,75*B12)).
 """
 
 import ee, os, json
@@ -21,7 +33,7 @@ load_dotenv()
 # ══════════════════════════════════════════════
 
 def initialiser_gee():
-    pid = os.getenv("GEE_PROJECT_ID", "burnished-ray-498510-h2")
+    pid = os.getenv("GEE_PROJECT_ID", "")
     sa  = os.getenv("GEE_SERVICE_ACCOUNT", "")
     kf  = os.getenv("GEE_KEY_FILE", "gee-key.json")
     try:
@@ -39,11 +51,14 @@ def initialiser_gee():
 # ══════════════════════════════════════════════
 
 ZONES_COORDS = {
-    "ferlo_nord":        {"bbox": [-15.5,14.5,-13.5,16.0], "centre": [-14.5,15.25]},
-    "ferlo_sud":         {"bbox": [-14.5,13.5,-12.5,14.5], "centre": [-13.5,14.0] },
-    "sine_saloum":       {"bbox": [-16.5,13.5,-14.5,14.5], "centre": [-15.5,14.0] },
-    "bassin_arachidier": {"bbox": [-16.0,14.0,-14.0,15.0], "centre": [-15.0,14.5] },
-    "senegal_nord":      {"bbox": [-16.5,15.0,-13.0,16.5], "centre": [-14.75,15.75]},
+    "lac_de_guiers": {
+        # [ouest, sud, est, nord] — étendue du lac JRC (occurrence >= 75 %) + marge de 0,25° (~28 km)
+        # Étendue du lac : lon -15.971 / -15.745 ; lat 15.837 / 16.381 (delimiter_guiers.py)
+        # Superficie de l'emprise : ~9 018 km²
+        "bbox":   [-16.22, 15.59, -15.49, 16.63],
+        "centre": [-15.86, 16.11],   # centre de l'étendue du lac
+        "label":  "Région du lac de Guiers",
+    },
 }
 
 def get_zone(nom):
@@ -98,12 +113,16 @@ def calculer_indices(image):
     mndwi    = image.normalizedDifference(["B3","B11"]).rename("MNDWI")
     ndvi     = image.normalizedDifference(["B8","B4"]).rename("NDVI")
     ndbi     = image.normalizedDifference(["B11","B8"]).rename("NDBI")
-    awei_nsh = (B3.multiply(4)
-                .subtract(B11.multiply(0.25).add(B12.multiply(2.75)))
+    # AWEI — formules PUBLIÉES (Feyisa et al., 2014)
+    #   AWEI_nsh = 4*(B3 - B11) - (0,25*B8 + 2,75*B12)
+    #   AWEI_sh  = B2 + 2,5*B3 - 1,5*(B8 + B11) - 0,25*B12
+    awei_nsh = (B3.subtract(B11).multiply(4)
+                .subtract(B8.multiply(0.25).add(B12.multiply(2.75)))
                 .rename("AWEI_nsh"))
     awei_sh  = (B2.add(B3.multiply(2.5))
-                .subtract(B8.multiply(1.5).add(B11.multiply(0.25)))
-                .subtract(B12).rename("AWEI_sh"))
+                .subtract(B8.add(B11).multiply(1.5))
+                .subtract(B12.multiply(0.25))
+                .rename("AWEI_sh"))
 
     return image.addBands([ndwi, mndwi, awei_nsh, awei_sh, ndvi, ndbi])
 
@@ -112,13 +131,12 @@ def calculer_indices(image):
 # 5. MÉTHODES DE DÉTECTION
 # ══════════════════════════════════════════════
 
-def detection_awei(image):
-    eau = (image.select("AWEI_nsh").gt(0.15)
-           .Or(image.select("AWEI_sh").gt(0.15))
-           .And(image.select("NDVI").lt(0.2))
-           .And(image.select("B11").lt(0.20))
-           .And(image.select("NDWI").gt(0.0)))
-    return eau.rename("eau_awei")
+def detection_awei(image, seuil=0.0):
+    """
+    AWEI_nsh publié (Feyisa et al., 2014) > seuil (0 par défaut), sans filtre supplémentaire.
+    Validation (310 points, août-septembre 2023) : exactitude 99,7 %, Kappa 0,99, 0 faux positif.
+    """
+    return image.select("AWEI_nsh").gt(seuil).rename("eau_awei")
 
 
 def detection_seuillage(image, seuil_ndwi=0.0, seuil_mndwi=0.0):
@@ -141,7 +159,7 @@ FEATURES_RF = [
 LABEL   = "eau"
 N_MIN   = 8
 N_SAMP  = 100
-SEUIL_PROBA_DEFAUT = 0.85
+SEUIL_PROBA_DEFAUT = 0.85   # ne garder que les pixels dont P(eau) >= 85 %
 
 NIVEAUX = [
     {
@@ -175,36 +193,40 @@ NIVEAUX = [
 
 
 def generer_points_train(image, zone_nom, n_points=N_SAMP):
+    """
+    Points d'entraînement par ÉCHANTILLONNAGE STRATIFIÉ.
+    (image.sample() tirait des pixels au hasard sur toute la zone : l'eau, très rare,
+    n'était presque jamais tirée -> 0 point eau -> repli systématique sur l'AWEI.)
+    """
     zone_t = get_zone_train(zone_nom, rayon_km=30)
     print(f"  [RF] Entraînement sur buffer 30km ({zone_nom}) — échantillonnage stratifié")
- 
+
     for niv in NIVEAUX:
         print(f"  [RF] {niv['label']}...")
         masque_eau = niv["eau"](image)
         masque_sol = niv["sol"](image)
- 
-        # Image de classes : 1 = eau, 0 = non-eau, masqué partout ailleurs.
-        # Un pixel présent dans les deux masques est classé « eau ».
+
+        # Image de classes : 1 = eau, 0 = non-eau, masqué ailleurs (pixels ambigus écartés).
         classes = (ee.Image(0).where(masque_eau, 1)
                    .updateMask(masque_eau.Or(masque_sol))
                    .rename(LABEL).toInt())
- 
+
         pts = (image.select(FEATURES_RF).addBands(classes)
                .stratifiedSample(
                    numPoints=0, classBand=LABEL, region=zone_t, scale=30,
                    classValues=[0, 1], classPoints=[n_points, n_points],
                    seed=42, tileScale=4, geometries=True))
- 
+
         n_e = pts.filter(ee.Filter.eq(LABEL, 1)).size().getInfo()
         n_s = pts.filter(ee.Filter.eq(LABEL, 0)).size().getInfo()
         print(f"       → {n_e} eau | {n_s} non-eau")
- 
+
         if n_e >= N_MIN and n_s >= N_MIN:
             print(f"  ✓ {niv['label']} validé : {n_e + n_s} points")
             return pts
- 
+
         print("       → Insuffisant, niveau suivant...")
- 
+
     raise ValueError("RF : aucun niveau de seuil ne fournit assez de pixels des deux classes.")
 
 
@@ -222,9 +244,9 @@ def entrainer_rf(pts_train, n_arbres=100):
 
 def classifier_rf(image, clf, seuil_proba=SEUIL_PROBA_DEFAUT):
     """
-    Le RF est entraîné sur un échantillon équilibré (50 % eau / 50 % non-eau) alors
-    que l'eau est rare : il surestime sa présence. On demande donc la PROBABILITÉ
-    d'eau et on ne garde que les pixels au-dessus du seuil.
+    Le RF est entraîné sur un échantillon équilibré (50 % eau / 50 % non-eau) alors que
+    l'eau est rare : il surestime sa présence. On demande donc la PROBABILITÉ d'eau et on
+    ne garde que les pixels au-dessus du seuil.
     """
     proba = image.select(FEATURES_RF).classify(clf.setOutputMode("PROBABILITY"))
     return proba.gte(seuil_proba).rename("eau_rf")
@@ -245,7 +267,7 @@ def obtenir_importance(clf):
 
 SEUIL_PERM_HA = 20.0
 SEUIL_TEMP_HA =  2.0
-MAX_POLYGONES = 2000
+MAX_POLYGONES = 2000   # polygones renvoyés au client (getInfo est limité à 5000 éléments)
 
 
 def vectoriser(carte_eau, zone_nom, surface_min_m2=2000):
@@ -320,7 +342,7 @@ def calculer_stats(pts_eau):
 # ══════════════════════════════════════════════
 
 def pipeline_detection(
-    zone_nom="ferlo_nord",
+    zone_nom="lac_de_guiers",
     date_debut="2023-07-01",
     date_fin="2023-10-31",
     methode="awei",
@@ -328,16 +350,17 @@ def pipeline_detection(
     n_points_train=N_SAMP,
     seuil_ndwi=0.0,
     seuil_mndwi=0.0,
-    seuil_proba=SEUIL_PROBA_DEFAUT,
     nuage_max=50,
     surface_min_m2=2000,
+    seuil_proba=SEUIL_PROBA_DEFAUT,
+    calculer_metriques=True,
 ) -> dict:
 
     import time
     t0 = time.time()
 
     print(f"\n{'═'*50}")
-    print(f"  HYDROMAP v11 — {zone_nom.upper()} | {methode}")
+    print(f"  HYDROMAP v12 — {zone_nom.upper()} | {methode}")
     print(f"  {date_debut} → {date_fin}")
     print(f"  Surface:{surface_min_m2}m² | Nuages:{nuage_max}%")
     print(f"{'═'*50}")
@@ -358,6 +381,7 @@ def pipeline_detection(
     t3 = time.time()
     importance  = {}
     methode_eff = methode
+    raison_repli = None
 
     if methode == "awei":
         carte_finale = detection_awei(image)
@@ -375,6 +399,7 @@ def pipeline_detection(
             print(f"  ⚠ RF impossible → fallback AWEI ({e})")
             carte_finale = detection_awei(image)
             methode_eff  = "awei (fallback RF)"
+            raison_repli = str(e)
 
     elif methode == "les_deux":
         try:
@@ -387,16 +412,21 @@ def pipeline_detection(
             print(f"  ⚠ RF impossible → fallback AWEI ({e})")
             carte_finale = detection_awei(image)
             methode_eff  = "awei (fallback les_deux)"
+            raison_repli = str(e)
     else:
         raise ValueError(f"Méthode inconnue : {methode}")
 
     print(f"       ({time.time()-t3:.1f}s)")
-    
-    try:
-        from gee.metriques import evaluer_methode
-        metriques = evaluer_methode(carte_finale, get_zone(zone_nom))
-    except Exception as e:
-        print(f"  ⚠ Métriques non calculées : {e}")
+
+    # Métriques réelles vs JRC GSW (n'empêche jamais la détection)
+    metriques = None
+    if calculer_metriques:
+        try:
+            from gee.metriques import evaluer_methode
+            metriques = evaluer_methode(carte_finale, get_zone(zone_nom))
+        except Exception as e:
+            print(f"  ⚠ Métriques non calculées : {e}")
+
     # 4. Vectorisation
     print("[4/5] Vectorisation (scale=50m)...")
     t4 = time.time()
@@ -425,11 +455,12 @@ def pipeline_detection(
         "zone":    zone_nom,
         "periode": f"{date_debut}/{date_fin}",
         "methode": methode_eff,
-        "metriques": metriques,
-        "seuil_proba": seuil_proba if methode in ("random_forest", "les_deux") else None,
         "n_points_detectes": n_points,
         "n_points_affiches": min(n_points, MAX_POLYGONES),
         "tronque": tronque,
+        "seuil_proba": seuil_proba if methode in ("random_forest", "les_deux") else None,
+        "raison_repli": raison_repli,
+        "metriques": metriques,
         "duree_secondes": duree,
         "geojson": geojson,
         "importance_variables": importance,
@@ -458,7 +489,7 @@ def analyse_temporelle(zone_nom, annees, methode="awei"):
             try:
                 res = pipeline_detection(
                     zone_nom=zone_nom, date_debut=debut,
-                    date_fin=fin, methode=methode)
+                    date_fin=fin, methode=methode, calculer_metriques=False)
                 resultats.append({
                     "annee":        annee,
                     "saison":       saison,

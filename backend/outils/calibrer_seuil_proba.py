@@ -16,7 +16,7 @@ from gee.gee_processor import (
 )
 from gee.metriques import evaluer_methode
 
-zone  = sys.argv[1] if len(sys.argv) > 1 else "sine_saloum"
+zone  = sys.argv[1] if len(sys.argv) > 1 else "lac_de_guiers"
 debut = sys.argv[2] if len(sys.argv) > 2 else "2023-08-01"
 fin   = sys.argv[3] if len(sys.argv) > 3 else "2023-09-30"
 SEUILS = [0.5, 0.7, 0.8, 0.9, 0.95]
