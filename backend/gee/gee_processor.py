@@ -1,5 +1,5 @@
 """
-gee/gee_processor.py — HydroMap Sénégal v13 (zone unique : région du lac de Guiers)
+gee/gee_processor.py — HydroMap Sénégal v14 (zone unique : région du lac de Guiers)
 ═══════════════════════════════════════════════════════
 Optimisations de performance :
   1. Scale 20m → 30m pour classification  (-55% de pixels)
@@ -17,6 +17,9 @@ Nouveautés v12 :
  11. Métriques de validation réelles (JRC GSW) via gee/metriques.py
 
 Nouveautés v13 :
+ 13. Masque de nuages : Cloud Score+ (cs_cdf >= 0,60) par défaut. La bande QA60 n'est plus renseignée entre le
+     25/01/2022 et le 28/02/2024 (catalogue Earth Engine) : elle reste disponible via masque="qa60" pour
+     reproduire les résultats antérieurs.
  12. AWEI = formule PUBLIÉE (Feyisa et al., 2014), seuil 0, sans filtres ajoutés. Validé sur 310 points
      photo-interprétés (région du lac de Guiers, août-septembre 2023). La formule de la v12 différait
      de la publication (4*B3 - (0,25*B11 + 2,75*B12) au lieu de 4*(B3-B11) - (0,25*B8 + 2,75*B12)).
@@ -83,15 +86,35 @@ def masquer_nuages(image):
                  .copyProperties(image, ["system:time_start"]))
 
 
-def charger_s2(zone_nom, date_debut, date_fin, nuage_max=50):
+CS_SEUIL = 0.60   # seuil « pixel clair » de Cloud Score+ (valeur d'exemple de Google ; à justifier dans le mémoire)
+
+
+def masque_csplus(image):
+    clair = image.select("cs_cdf").gte(CS_SEUIL)
+    return (image.updateMask(clair)
+                 .divide(10000)
+                 .copyProperties(image, ["system:time_start"]))
+
+
+def charger_s2(zone_nom, date_debut, date_fin, nuage_max=50, masque="csplus"):
+    """
+    masque = "csplus" (défaut) : Cloud Score+ (GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED, bande cs_cdf)
+    masque = "qa60"            : ancien masque (inactif du 25/01/2022 au 28/02/2024)
+    """
     zone = get_zone(zone_nom)
     col  = (ee.ImageCollection("COPERNICUS/S2_SR_HARMONIZED")
             .filterBounds(zone)
             .filterDate(date_debut, date_fin)
-            .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", nuage_max))
-            .map(masquer_nuages))
+            .filter(ee.Filter.lt("CLOUDY_PIXEL_PERCENTAGE", nuage_max)))
+    if masque == "csplus":
+        cs  = ee.ImageCollection("GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED")
+        col = col.linkCollection(cs, ["cs_cdf"]).map(masque_csplus)
+    elif masque == "qa60":
+        col = col.map(masquer_nuages)
+    else:
+        raise ValueError(f"Masque inconnu : {masque}")
     n = col.size().getInfo()
-    print(f"  → {n} images S2 ({zone_nom}, nuages<{nuage_max}%)")
+    print(f"  → {n} images S2 ({zone_nom}, nuages<{nuage_max}%, masque {masque})")
     if n == 0:
         raise ValueError(f"Aucune image. Augmentez nuage_max ({nuage_max}%) ou changez la période.")
     return col
