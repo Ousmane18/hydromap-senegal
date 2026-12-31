@@ -23,6 +23,16 @@ const FONDS = {
   },
 }
 
+/* ─── Libellés des méthodes (valeurs renvoyées par le backend) ─── */
+const LIBELLES = {
+  awei: "AWEI",
+  seuillage: "Seuillage",
+  random_forest: "Random Forest",
+  les_deux: "RF + Seuillage",
+  "awei (fallback RF)": "AWEI (repli du RF)",
+  "awei (fallback les_deux)": "AWEI (repli)",
+}
+
 export default function MapPage({ zone, resultats, loading, msg }) {
   const divRef    = useRef(null)
   const mapRef    = useRef(null)
@@ -182,8 +192,7 @@ export default function MapPage({ zone, resultats, loading, msg }) {
             ["Superficie tot.",  fmtHa(resultats.statistiques?.superficie_totale_ha)],
             ["Permanents",       resultats.statistiques?.n_permanents],
             ["Temporaires",      resultats.statistiques?.n_temporaires],
-            ["Méthode", resultats.methode==="random_forest"?"RF":
-                        resultats.methode==="les_deux"?"RF+Seuil":"Seuillage"],
+            ["Méthode", LIBELLES[resultats.methode] ?? resultats.methode],
             ["Durée GEE", resultats.duree_secondes ? `${resultats.duree_secondes}s`:"—"],
           ].map(([k,v]) => (
             <div key={k} className="flex justify-between text-xs py-1
